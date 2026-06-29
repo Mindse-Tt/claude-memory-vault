@@ -1,0 +1,11 @@
+# the vault itself is personal — never commit it
+memory-vault/
+记忆库/
+.state/
+*.log
+
+# OS / editor
+.DS_Store
+*.swp
+__pycache__/
+*.pyc
