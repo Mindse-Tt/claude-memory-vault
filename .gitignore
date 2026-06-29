@@ -9,3 +9,4 @@ memory-vault/
 *.swp
 __pycache__/
 *.pyc
+gen_arch.py

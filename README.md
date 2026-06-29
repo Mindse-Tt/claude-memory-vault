@@ -1,11 +1,15 @@
 # 🧠 Claude Memory Vault
 
+> English ｜ [中文文档](README.zh-CN.md)
+
 > Give Claude Code a **permanent memory**. After every session, a tiny background
 > model distills what happened and files it into a structured personal vault —
 > so your AI assistant stops forgetting your projects, your decisions, and your preferences.
 >
 > 给 Claude Code 装一套**永久记忆**。每次会话结束,后台用一个便宜的小模型把这次对话
 > **提炼**并**分流归档**到一个结构化记忆库——让你的 AI 助手不再"失忆"。
+
+![architecture](assets/architecture.png)
 
 <p align="center">
   <em>Zero new cost · runs on Haiku · never blocks your session · fully reversible</em><br>
