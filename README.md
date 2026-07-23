@@ -1,8 +1,8 @@
-# 🧠 Claude Memory Vault
+# 🧠 Claude Memory Vault — Claude Code + Codex
 
 > English ｜ [中文文档](README.zh-CN.md)
 
-> Give Claude Code a **permanent memory**. After every session, a tiny background
+> Give Claude Code and Codex a **persistent memory**. For Claude Code, a tiny background
 > model distills what happened and files it into a structured personal vault —
 > so your AI assistant stops forgetting your projects, your decisions, and your preferences.
 >
@@ -104,6 +104,39 @@ cd claude-memory-vault
 bash install.sh
 ```
 
+### Codex
+
+Codex has a native, opt-in Memories engine. The adapter enables it, installs a
+cross-provider recall skill, and keeps the Markdown vault available as an
+inspectable retrieval channel:
+
+```bash
+git clone https://github.com/Mindse-Tt/claude-memory-vault.git
+cd claude-memory-vault
+bash install-codex.sh
+```
+
+Restart Codex after installation. New conversations can then reuse locally
+stored memories automatically. You can also ask Codex to recall Claude history;
+the installed skill searches both the Codex vault and existing Claude vaults.
+
+The installer backs up `~/.codex/config.toml`, preserves unrelated settings,
+and enables:
+
+```toml
+[features]
+memories = true
+
+[memories]
+generate_memories = true
+use_memories = true
+disable_on_external_context = false
+```
+
+> Codex Memories are opt-in and may be marked experimental by your installed
+> Codex version. The Markdown vault remains the portable, readable fallback.
+> Current instructions always override remembered context.
+
 The installer:
 - creates the vault at `~/.claude/memory-vault/`
 - installs the `/recall` skill
@@ -126,6 +159,10 @@ python3 distill.py --sweep          # distill all existing sessions
 |---|---|---|---|
 | **Always-on** | project memory `auto-*.md` | loaded at every session start | free (already in context) |
 | **Retrieval** | `/recall` over the vault | on demand, you ask | a few greps |
+
+On Codex, the equivalent channels are native Memories (automatic injection) and
+the `memory-vault-recall` skill (explicit, inspectable retrieval across both
+Codex and Claude history).
 
 The always-on channel holds only a **handful** of durable facts (promotion is deliberately
 stingy — *less is more*). Everything else is fully archived and grep-able. You get "Claude

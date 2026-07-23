@@ -1,4 +1,4 @@
-# 🧠 Claude Memory Vault · 给 Claude Code 装一套永久记忆
+# 🧠 Claude Memory Vault · Claude Code + Codex 持久记忆
 
 > [English](README.md) ｜ 中文
 
@@ -55,6 +55,33 @@ git clone https://github.com/Mindse-Tt/claude-memory-vault.git
 cd claude-memory-vault
 bash install.sh
 ```
+
+### Codex 安装
+
+Codex 已有内置但默认关闭的本地 Memories 能力。本仓库的 Codex 适配器会：
+
+- 开启 Codex 原生 Memories，用于自动跨对话提取和注入记忆；
+- 安装 `memory-vault-recall` skill；
+- 让 Codex 按需检索 Codex Vault、Claude Memory Vault、旧中文记忆库；
+- 修改前备份 `~/.codex/config.toml`，不覆盖无关配置。
+
+```bash
+git clone https://github.com/Mindse-Tt/claude-memory-vault.git
+cd claude-memory-vault
+bash install-codex.sh
+```
+
+安装后重启 Codex。之后可以直接问：
+
+```text
+你还记得我的小红书项目吗？
+继续我们上次讨论的设计规范。
+我之前对文案语气提过什么要求？
+```
+
+Codex 原生 Memories 负责自动召回；Markdown Vault 负责可读、可搜索和跨工具迁移。
+当前明确指令永远高于历史记忆。不同 Codex 版本可能仍将 Memories 标为实验功能，
+因此 Markdown Vault 会继续作为稳定的可检查后备通道。
 
 安装脚本会:
 - 在 `~/.claude/memory-vault/` 建好记忆库
