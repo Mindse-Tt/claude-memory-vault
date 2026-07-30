@@ -11,6 +11,8 @@
 
 ![architecture](assets/architecture.png)
 
+<p align="center"><a href="assets/architecture.svg">Editable SVG source</a></p>
+
 <p align="center">
   <em>Zero new cost · runs on Haiku · never blocks your session · fully reversible</em><br>
   <em>零额外成本 · 用 Haiku · 不打断会话 · 可一键关停</em>
@@ -130,6 +132,10 @@ uses two complementary triggers:
 
 Both paths are idempotent. The headless distiller uses `codex exec --ephemeral`
 with hooks disabled, so its own work is not captured as another memory session.
+
+![Codex daily bounded distillation pipeline](assets/codex-daily-pipeline.png)
+
+<p align="center"><a href="assets/codex-daily-pipeline.svg">Editable SVG source</a></p>
 
 The installer backs up `~/.codex/config.toml`, preserves unrelated settings,
 and enables:

@@ -9,6 +9,8 @@
 
 ![架构图](assets/architecture.png)
 
+<p align="center"><a href="assets/architecture.svg">查看可编辑 SVG 源图</a></p>
+
 ---
 
 ## 痛点
@@ -87,6 +89,10 @@ bash install-codex.sh
 Codex 原生 Memories 负责自动召回；Markdown Vault 负责可读、可搜索和跨工具迁移。
 当前明确指令永远高于历史记忆。不同 Codex 版本可能仍将 Memories 标为实验功能，
 因此 Markdown Vault 会继续作为稳定的可检查后备通道。
+
+![Codex 每日定量记忆提炼流程](assets/codex-daily-pipeline.png)
+
+<p align="center"><a href="assets/codex-daily-pipeline.svg">查看可编辑 SVG 源图</a></p>
 
 Codex 安装脚本会:
 - 在 `~/.codex/memory-vault/` 建好记忆库
