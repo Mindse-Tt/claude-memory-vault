@@ -76,6 +76,14 @@ class CodexAdapterTest(unittest.TestCase):
             finally:
                 distill.PROVIDER, distill.PROJECTS_ROOT = old_provider, old_root
 
+    def test_weekly_schema_is_separate(self):
+        schema = distill._codex_schema("weekly")
+        self.assertEqual(
+            set(schema["required"]),
+            {"highlights", "progress", "resume_worthy", "next"},
+        )
+        self.assertNotIn("summary", schema["properties"])
+
 
 if __name__ == "__main__":
     unittest.main()

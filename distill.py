@@ -289,8 +289,20 @@ def _run_claude(claude_bin, prompt):
     return result_text, None
 
 
-def _run_codex(codex_bin, prompt):
-    schema = {
+def _codex_schema(kind="session"):
+    if kind == "weekly":
+        return {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "highlights": {"type": "array", "items": {"type": "string"}},
+                "progress": {"type": "array", "items": {"type": "string"}},
+                "resume_worthy": {"type": "array", "items": {"type": "string"}},
+                "next": {"type": "array", "items": {"type": "string"}},
+            },
+            "required": ["highlights", "progress", "resume_worthy", "next"],
+        }
+    return {
         "type": "object",
         "additionalProperties": False,
         "properties": {
@@ -311,6 +323,10 @@ def _run_codex(codex_bin, prompt):
         "required": ["title", "project", "summary", "decisions", "knowledge",
                      "preferences", "achievements", "skills", "durable_facts"],
     }
+
+
+def _run_codex(codex_bin, prompt, schema_kind="session"):
+    schema = _codex_schema(schema_kind)
     with tempfile.TemporaryDirectory(prefix="memory-vault-") as tmp:
         schema_path = os.path.join(tmp, "schema.json")
         output_path = os.path.join(tmp, "result.json")
@@ -347,7 +363,7 @@ def distill_with_model(model_cli, parsed):
         digest=digest,
     )
     try:
-        result_text, err = _run_codex(model_cli, prompt) if PROVIDER == "codex" else _run_claude(model_cli, prompt)
+        result_text, err = _run_codex(model_cli, prompt, "session") if PROVIDER == "codex" else _run_claude(model_cli, prompt)
     except subprocess.TimeoutExpired:
         log("model call timeout"); return None
     except Exception as e:
@@ -564,7 +580,7 @@ def maybe_consolidate(model_cli):
         + corpus[:20000]
     )
     try:
-        result_text, err = _run_codex(model_cli, prompt) if PROVIDER == "codex" else _run_claude(model_cli, prompt)
+        result_text, err = _run_codex(model_cli, prompt, "weekly") if PROVIDER == "codex" else _run_claude(model_cli, prompt)
         obj = _extract_json(result_text) if not err else None
         if err:
             log(f"consolidate {err}")
