@@ -58,12 +58,17 @@ bash install.sh
 
 ### Codex 安装
 
-Codex 已有内置但默认关闭的本地 Memories 能力。本仓库的 Codex 适配器会：
+Codex 适配器不是把 Claude 钩子原样复制过去。它会读取 Codex 自己的
+`~/.codex/sessions/**/*.jsonl`，通过临时的 `codex exec --ephemeral`
+进行提炼，再写入独立的 `~/.codex/memory-vault`。适配器会：
 
 - 开启 Codex 原生 Memories，用于自动跨对话提取和注入记忆；
 - 安装 `memory-vault-recall` skill；
 - 让 Codex 按需检索 Codex Vault、Claude Memory Vault、旧中文记忆库；
 - 修改前备份 `~/.codex/config.toml`，不覆盖无关配置。
+- 每天 02:10 定量整理最多 8 个已闲置 60 分钟的会话；
+- 在 Codex `SessionStart` 时补扫最多 2 个漏掉的会话；
+- 禁用提炼子进程的 hooks 且不保存提炼会话，避免递归污染。
 
 ```bash
 git clone https://github.com/Mindse-Tt/claude-memory-vault.git
@@ -83,17 +88,19 @@ Codex 原生 Memories 负责自动召回；Markdown Vault 负责可读、可搜�
 当前明确指令永远高于历史记忆。不同 Codex 版本可能仍将 Memories 标为实验功能，
 因此 Markdown Vault 会继续作为稳定的可检查后备通道。
 
-安装脚本会:
-- 在 `~/.claude/memory-vault/` 建好记忆库
-- 安装 `/recall` 技能
-- 把 `SessionStart`(补扫)+ `SessionEnd`(单会话)钩子写进 `~/.claude/settings.json`(会先备份)
+Codex 安装脚本会:
+- 在 `~/.codex/memory-vault/` 建好记忆库
+- 安装 `memory-vault-recall` 技能
+- 把引擎安装到 `~/.codex/memory-system/`
+- 写入 `~/.codex/hooks.json` 的 `SessionStart` 补扫钩子
+- 安装 `~/Library/LaunchAgents/com.mindset.codex-memory-vault.plist`
+- 修改前备份 Codex 配置、钩子、指令和定时任务
 
 不用等会话结束,立刻试:
 
 ```bash
-python3 distill.py --sweep          # 把已有会话全部提炼一遍
-# 然后在 Claude Code 里:
-/recall 我这周做了什么?
+MEMSYS_PROVIDER=codex CODEX_MEMSYS_VAULT="$HOME/.codex/memory-vault" \
+  python3 distill.py --sweep --limit 8 --since-days 30 --min-idle-minutes 60
 ```
 
 ---
@@ -131,6 +138,12 @@ python3 distill.py --sweep          # 把已有会话全部提炼一遍
 | `MEMSYS_AUTOMEM` | 自动探测 | 常驻项目记忆目录 |
 | `MEMSYS_PROJECTS` | `~/.claude/projects` | Claude Code 转录存放处 |
 | `MEMSYS_MODEL` | `haiku` | 提炼用的模型 |
+| `MEMSYS_PROVIDER` | `auto` | 使用 `claude` 或 `codex` 适配器 |
+| `CODEX_MEMSYS_VAULT` | `~/.codex/memory-vault` | Codex 记忆库 |
+| `CODEX_MEMSYS_SESSIONS` | `~/.codex/sessions` | Codex 会话目录 |
+| `MEMSYS_DAILY_LIMIT` | `8` | 每次定时任务最多处理的会话数 |
+| `MEMSYS_SINCE_DAYS` | `30` | 默认回看天数 |
+| `MEMSYS_MIN_IDLE_MINUTES` | `60` | 跳过仍在活跃的会话 |
 
 ---
 
@@ -140,6 +153,13 @@ python3 distill.py --sweep          # 把已有会话全部提炼一遍
 python3 distill.py /path/to/transcript.jsonl   # 手动提炼某次会话
 tail -f ~/.claude/memory-vault/.state/distill.log   # 看运行日志
 # 关停:从 ~/.claude/settings.json 删掉两个 distill.sh 钩子
+```
+
+Codex:
+
+```bash
+launchctl print "gui/$(id -u)/com.mindset.codex-memory-vault"
+tail -f ~/.codex/memory-vault/.state/distill.log
 ```
 
 ## License

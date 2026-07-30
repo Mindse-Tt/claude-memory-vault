@@ -106,9 +106,10 @@ bash install.sh
 
 ### Codex
 
-Codex has a native, opt-in Memories engine. The adapter enables it, installs a
-cross-provider recall skill, and keeps the Markdown vault available as an
-inspectable retrieval channel:
+The Codex adapter is not a Claude hook copy. It reads Codex's own session JSONL,
+distills with an ephemeral `codex exec` process, and writes to a separate
+`~/.codex/memory-vault`. It also enables native Memories and installs a
+cross-provider recall skill:
 
 ```bash
 git clone https://github.com/Mindse-Tt/claude-memory-vault.git
@@ -119,6 +120,16 @@ bash install-codex.sh
 Restart Codex after installation. New conversations can then reuse locally
 stored memories automatically. You can also ask Codex to recall Claude history;
 the installed skill searches both the Codex vault and existing Claude vaults.
+
+To avoid relying on a session-end event that Codex does not expose, the adapter
+uses two complementary triggers:
+
+- a macOS LaunchAgent runs every day at **02:10**, processing at most **8**
+  sessions that have been idle for at least 60 minutes;
+- a Codex `SessionStart` hook performs a bounded two-session backlog sweep.
+
+Both paths are idempotent. The headless distiller uses `codex exec --ephemeral`
+with hooks disabled, so its own work is not captured as another memory session.
 
 The installer backs up `~/.codex/config.toml`, preserves unrelated settings,
 and enables:
@@ -138,17 +149,18 @@ disable_on_external_context = false
 > Current instructions always override remembered context.
 
 The installer:
-- creates the vault at `~/.claude/memory-vault/`
-- installs the `/recall` skill
-- wires `SessionStart` (backfill) + `SessionEnd` (per-session) hooks into `~/.claude/settings.json`
-  (backed up first)
+- creates the Codex vault at `~/.codex/memory-vault/`
+- installs the `memory-vault-recall` skill
+- installs the engine under `~/.codex/memory-system/`
+- adds a Codex `SessionStart` hook in `~/.codex/hooks.json`
+- installs `~/Library/LaunchAgents/com.mindset.codex-memory-vault.plist`
+- backs up existing Codex config, hooks, instructions, and scheduler files
 
 Try it immediately, without waiting for a session to end:
 
 ```bash
-python3 distill.py --sweep          # distill all existing sessions
-# then in Claude Code:
-/recall what did I work on this week?
+MEMSYS_PROVIDER=codex CODEX_MEMSYS_VAULT="$HOME/.codex/memory-vault" \
+  python3 distill.py --sweep --limit 8 --since-days 30 --min-idle-minutes 60
 ```
 
 ---
@@ -196,6 +208,12 @@ All optional, via environment variables:
 | `MEMSYS_AUTOMEM` | auto-detected | always-on project memory dir |
 | `MEMSYS_PROJECTS` | `~/.claude/projects` | where Claude Code stores transcripts |
 | `MEMSYS_MODEL` | `haiku` | model used for distillation |
+| `MEMSYS_PROVIDER` | `auto` | `claude` or `codex` transcript/model adapter |
+| `CODEX_MEMSYS_VAULT` | `~/.codex/memory-vault` | Codex Markdown vault |
+| `CODEX_MEMSYS_SESSIONS` | `~/.codex/sessions` | Codex session JSONL root |
+| `MEMSYS_DAILY_LIMIT` | `8` | maximum new sessions per scheduled run |
+| `MEMSYS_SINCE_DAYS` | `30` | scheduled lookback window |
+| `MEMSYS_MIN_IDLE_MINUTES` | `60` | do not summarize active sessions |
 
 ---
 
@@ -209,6 +227,13 @@ python3 distill.py /path/to/transcript.jsonl
 tail -f ~/.claude/memory-vault/.state/distill.log
 
 # disable: remove the two distill.sh hooks from ~/.claude/settings.json
+```
+
+Codex:
+
+```bash
+launchctl print "gui/$(id -u)/com.mindset.codex-memory-vault"
+tail -f ~/.codex/memory-vault/.state/distill.log
 ```
 
 ---

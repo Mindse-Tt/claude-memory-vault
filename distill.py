@@ -26,15 +26,28 @@ Config via environment variables / 通过环境变量配置:
 Standalone (test):  python3 distill.py <transcript.jsonl>
 Hook mode:          reads SessionEnd JSON (with transcript_path) from stdin.
 """
-import os, sys, json, re, hashlib, subprocess, shutil, datetime, glob
+import argparse
+import os, sys, json, re, hashlib, subprocess, shutil, datetime, glob, tempfile
 
 HOME = os.path.expanduser("~")
 
-VAULT = os.environ.get("MEMSYS_VAULT", os.path.join(HOME, ".claude", "memory-vault"))
+PROVIDER = os.environ.get("MEMSYS_PROVIDER", "auto").lower()
+if PROVIDER == "auto":
+    PROVIDER = "codex" if "CODEX_MEMSYS_VAULT" in os.environ else "claude"
+
+DEFAULT_VAULT = os.path.join(HOME, ".codex" if PROVIDER == "codex" else ".claude", "memory-vault")
+VAULT = os.environ.get(
+    "CODEX_MEMSYS_VAULT" if PROVIDER == "codex" else "MEMSYS_VAULT",
+    os.environ.get("MEMSYS_VAULT", DEFAULT_VAULT),
+)
 STATE = os.path.join(VAULT, ".state")
 LOG = os.path.join(STATE, "distill.log")
 PROCESSED = os.path.join(STATE, "processed.json")
-PROJECTS_ROOT = os.environ.get("MEMSYS_PROJECTS", os.path.join(HOME, ".claude", "projects"))
+DEFAULT_SESSIONS_ROOT = os.path.join(HOME, ".codex", "sessions") if PROVIDER == "codex" else os.path.join(HOME, ".claude", "projects")
+PROJECTS_ROOT = os.environ.get(
+    "CODEX_MEMSYS_SESSIONS" if PROVIDER == "codex" else "MEMSYS_PROJECTS",
+    os.environ.get("MEMSYS_PROJECTS", DEFAULT_SESSIONS_ROOT),
+)
 
 
 def _home_slug():
@@ -63,7 +76,7 @@ AUTO_MEM_INDEX = os.path.join(AUTO_MEM_DIR, "MEMORY.md")
 
 DIGEST_BUDGET = 18000      # max transcript chars fed to the model
 PER_MSG_CAP = 1200         # truncate a single message
-MODEL = os.environ.get("MEMSYS_MODEL", "haiku")
+MODEL = os.environ.get("MEMSYS_MODEL", "")
 CALL_TIMEOUT = 150
 
 
@@ -98,6 +111,20 @@ def find_claude():
     return None
 
 
+def find_codex():
+    c = shutil.which("codex")
+    if c:
+        return c
+    for p in ["/usr/local/bin/codex", "/opt/homebrew/bin/codex"]:
+        if os.path.exists(p):
+            return p
+    return None
+
+
+def find_model_cli():
+    return find_codex() if PROVIDER == "codex" else find_claude()
+
+
 # ---------- transcript parsing ----------
 
 def _text_from_content(content):
@@ -111,7 +138,7 @@ def _text_from_content(content):
         for b in content:
             if not isinstance(b, dict):
                 continue
-            if b.get("type") == "text":
+            if b.get("type") in ("text", "input_text", "output_text"):
                 parts.append(_clean(b.get("text", "")))
             # skip tool_use / tool_result / thinking / image
         return "\n".join(p for p in parts if p)
@@ -125,9 +152,44 @@ def _clean(s):
     return s.strip()
 
 
+def _parse_claude_line(d, meta):
+    if d.get("type") not in ("user", "assistant"):
+        return None
+    m = d.get("message")
+    if not isinstance(m, dict) or m.get("role") not in ("user", "assistant"):
+        return None
+    meta["cwd"] = meta["cwd"] or d.get("cwd")
+    meta["branch"] = meta["branch"] or d.get("gitBranch")
+    meta["session_id"] = meta["session_id"] or d.get("sessionId")
+    return m.get("role"), _text_from_content(m.get("content")), d.get("timestamp")
+
+
+def _parse_codex_line(d, meta):
+    dtype, payload = d.get("type"), d.get("payload") or {}
+    if dtype == "session_meta":
+        meta["cwd"] = meta["cwd"] or payload.get("cwd")
+        meta["session_id"] = meta["session_id"] or payload.get("id") or payload.get("session_id")
+        return None
+    if dtype != "response_item" or payload.get("type") != "message":
+        return None
+    role = payload.get("role")
+    if role not in ("user", "assistant"):
+        return None
+    text = _text_from_content(payload.get("content"))
+    # App-generated context is infrastructure noise, not user memory.
+    if role == "user" and (
+        text.lstrip().startswith("<environment_context>")
+        or text.lstrip().startswith("<developer")
+        or text.lstrip().startswith("<permissions")
+    ):
+        return None
+    return role, text, d.get("timestamp")
+
+
 def parse_transcript(path):
     msgs = []
-    cwd = branch = sid = first_ts = last_ts = None
+    meta = {"cwd": None, "branch": None, "session_id": None}
+    first_ts = last_ts = None
     try:
         with open(path, "r", encoding="utf-8") as f:
             for line in f:
@@ -138,37 +200,26 @@ def parse_transcript(path):
                     d = json.loads(line)
                 except Exception:
                     continue
-                if d.get("type") not in ("user", "assistant"):
+                item = _parse_codex_line(d, meta) if d.get("type") in ("session_meta", "response_item") else _parse_claude_line(d, meta)
+                if not item:
                     continue
-                m = d.get("message")
-                if not isinstance(m, dict):
-                    continue
-                if m.get("role") not in ("user", "assistant"):
-                    continue
-                if cwd is None and d.get("cwd"):
-                    cwd = d.get("cwd")
-                if branch is None and d.get("gitBranch"):
-                    branch = d.get("gitBranch")
-                if sid is None and d.get("sessionId"):
-                    sid = d.get("sessionId")
-                ts = d.get("timestamp")
+                role, text, ts = item
                 if ts:
                     if first_ts is None:
                         first_ts = ts
                     last_ts = ts
-                text = _text_from_content(m.get("content"))
                 if not text:
                     continue
                 if len(text) > PER_MSG_CAP:
                     text = text[:PER_MSG_CAP] + " …(truncated)"
-                msgs.append((m["role"], text))
+                msgs.append((role, text))
     except FileNotFoundError:
         log(f"transcript not found: {path}")
     return {
         "messages": msgs,
-        "cwd": cwd or HOME,
-        "branch": branch,
-        "session_id": sid,
+        "cwd": meta["cwd"] or HOME,
+        "branch": meta["branch"],
+        "session_id": meta["session_id"],
         "first_ts": first_ts,
         "last_ts": last_ts,
     }
@@ -219,7 +270,73 @@ Session cwd: {cwd}  branch: {branch}
 === SESSION END ==="""
 
 
-def distill_with_model(claude_bin, parsed):
+def _run_claude(claude_bin, prompt):
+    model_args = ["--model", MODEL] if MODEL else []
+    proc = subprocess.run(
+        [claude_bin, "-p", *model_args, "--output-format", "json"],
+        input=prompt, capture_output=True, text=True, timeout=CALL_TIMEOUT,
+        env={**os.environ, "MEMSYS_RUNNING": "1"},
+    )
+    if proc.returncode != 0:
+        return None, f"model nonzero rc={proc.returncode} stderr={proc.stderr[:300]}"
+    result_text = proc.stdout.strip()
+    try:
+        outer = json.loads(result_text)
+        if isinstance(outer, dict) and "result" in outer:
+            result_text = outer["result"]
+    except Exception:
+        pass
+    return result_text, None
+
+
+def _run_codex(codex_bin, prompt):
+    schema = {
+        "type": "object",
+        "additionalProperties": False,
+        "properties": {
+            "title": {"type": "string"},
+            "project": {"type": "string"},
+            "summary": {"type": "array", "items": {"type": "string"}},
+            "decisions": {"type": "array", "items": {"type": "string"}},
+            "knowledge": {"type": "array", "items": {"type": "object", "additionalProperties": False,
+                "properties": {"topic": {"type": "string"}, "note": {"type": "string"}},
+                "required": ["topic", "note"]}},
+            "preferences": {"type": "array", "items": {"type": "string"}},
+            "achievements": {"type": "array", "items": {"type": "string"}},
+            "skills": {"type": "array", "items": {"type": "string"}},
+            "durable_facts": {"type": "array", "items": {"type": "object", "additionalProperties": False,
+                "properties": {"slug": {"type": "string"}, "desc": {"type": "string"}},
+                "required": ["slug", "desc"]}},
+        },
+        "required": ["title", "project", "summary", "decisions", "knowledge",
+                     "preferences", "achievements", "skills", "durable_facts"],
+    }
+    with tempfile.TemporaryDirectory(prefix="memory-vault-") as tmp:
+        schema_path = os.path.join(tmp, "schema.json")
+        output_path = os.path.join(tmp, "result.json")
+        with open(schema_path, "w", encoding="utf-8") as f:
+            json.dump(schema, f, ensure_ascii=False)
+        cmd = [
+            codex_bin, "exec", "--ephemeral", "--skip-git-repo-check",
+            "--ignore-user-config", "--disable", "hooks", "--sandbox", "read-only",
+            "-C", HOME, "--output-schema", schema_path,
+            "--output-last-message", output_path, "-",
+        ]
+        if MODEL:
+            cmd[2:2] = ["--model", MODEL]
+        proc = subprocess.run(
+            cmd, input=prompt, capture_output=True, text=True,
+            timeout=CALL_TIMEOUT, env={**os.environ, "MEMSYS_RUNNING": "1"},
+        )
+        if proc.returncode != 0:
+            return None, f"codex nonzero rc={proc.returncode} stderr={proc.stderr[-500:]}"
+        try:
+            return _read(output_path).strip(), None
+        except Exception as e:
+            return None, f"codex output error: {e}"
+
+
+def distill_with_model(model_cli, parsed):
     digest = build_digest(parsed["messages"])
     if not digest.strip():
         return None
@@ -229,26 +346,14 @@ def distill_with_model(claude_bin, parsed):
         branch=parsed["branch"] or "-",
         digest=digest,
     )
-    env = dict(os.environ)
-    env["MEMSYS_RUNNING"] = "1"   # prevent the headless session from re-triggering the hook
     try:
-        proc = subprocess.run(
-            [claude_bin, "-p", "--model", MODEL, "--output-format", "json"],
-            input=prompt, capture_output=True, text=True, timeout=CALL_TIMEOUT, env=env,
-        )
+        result_text, err = _run_codex(model_cli, prompt) if PROVIDER == "codex" else _run_claude(model_cli, prompt)
     except subprocess.TimeoutExpired:
         log("model call timeout"); return None
     except Exception as e:
         log(f"model call error: {e}"); return None
-    if proc.returncode != 0:
-        log(f"model nonzero rc={proc.returncode} stderr={proc.stderr[:300]}"); return None
-    result_text = proc.stdout.strip()
-    try:
-        outer = json.loads(result_text)
-        if isinstance(outer, dict) and "result" in outer:
-            result_text = outer["result"]
-    except Exception:
-        pass
+    if err:
+        log(err); return None
     obj = _extract_json(result_text)
     if obj is None:
         log(f"could not parse model json; head={result_text[:200]}")
@@ -438,7 +543,7 @@ def save_processed(d):
 
 # ---------- weekly consolidation (opportunistic) ----------
 
-def maybe_consolidate(claude_bin):
+def maybe_consolidate(model_cli):
     state = load_processed()
     last = state.get("_last_consolidate")
     today = _today()
@@ -458,12 +563,11 @@ def maybe_consolidate(claude_bin):
         '"resume_worthy":["resume-worthy outcomes"],"next":["suggested next steps"]}\n\n'
         + corpus[:20000]
     )
-    env = dict(os.environ); env["MEMSYS_RUNNING"] = "1"
     try:
-        proc = subprocess.run(
-            [claude_bin, "-p", "--model", MODEL, "--output-format", "json"],
-            input=prompt, capture_output=True, text=True, timeout=CALL_TIMEOUT, env=env)
-        obj = _extract_json(json.loads(proc.stdout).get("result", "")) if proc.returncode == 0 else None
+        result_text, err = _run_codex(model_cli, prompt) if PROVIDER == "codex" else _run_claude(model_cli, prompt)
+        obj = _extract_json(result_text) if not err else None
+        if err:
+            log(f"consolidate {err}")
     except Exception as e:
         log(f"consolidate error: {e}"); obj = None
     if obj:
@@ -498,7 +602,8 @@ def resolve_transcript():
                 return tp
         except Exception:
             pass
-    cands = glob.glob(os.path.join(PROJECTS_ROOT, "*", "*.jsonl"))
+    pattern = os.path.join(PROJECTS_ROOT, "**", "*.jsonl") if PROVIDER == "codex" else os.path.join(PROJECTS_ROOT, "*", "*.jsonl")
+    cands = glob.glob(pattern, recursive=PROVIDER == "codex")
     return max(cands, key=os.path.getmtime) if cands else None
 
 
@@ -516,7 +621,7 @@ def _fingerprint(parsed):
     return hashlib.md5((str(len(parsed["messages"])) + (parsed["last_ts"] or "")).encode()).hexdigest()
 
 
-def process_one(path, claude_bin, state):
+def process_one(path, model_cli, state):
     """Distill a single transcript. Returns 'ok' / 'skip' / 'fail'."""
     parsed = parse_transcript(path)
     if not parsed["messages"] or is_headless(parsed):
@@ -525,7 +630,7 @@ def process_one(path, claude_bin, state):
     fp = _fingerprint(parsed)
     if state.get(sid) == fp:
         return "skip"
-    obj = distill_with_model(claude_bin, parsed)
+    obj = distill_with_model(model_cli, parsed)
     if not obj:
         log(f"distill produced nothing: {os.path.basename(path)}"); return "fail"
     try:
@@ -543,53 +648,74 @@ def _prelude():
     if os.environ.get("MEMSYS_RUNNING"):
         return None  # recursion guard
     os.makedirs(STATE, exist_ok=True)
-    claude_bin = find_claude()
-    if not claude_bin:
-        log("claude binary not found; abort")
+    model_cli = find_model_cli()
+    if not model_cli:
+        log(f"{PROVIDER} binary not found; abort")
         return None
-    return claude_bin
+    return model_cli
 
 
 def main():
-    claude_bin = _prelude()
-    if not claude_bin:
+    model_cli = _prelude()
+    if not model_cli:
         return
     path = resolve_transcript()
     if not path:
         log("no transcript resolved; abort"); return
     state = load_processed()
-    process_one(path, claude_bin, state)
+    process_one(path, model_cli, state)
     try:
-        maybe_consolidate(claude_bin)
+        maybe_consolidate(model_cli)
     except Exception as e:
         log(f"consolidate wrap error: {e}")
 
 
-def sweep():
+def _session_candidates():
+    pattern = os.path.join(PROJECTS_ROOT, "**", "*.jsonl") if PROVIDER == "codex" else os.path.join(PROJECTS_ROOT, "*", "*.jsonl")
+    return glob.glob(pattern, recursive=PROVIDER == "codex")
+
+
+def sweep(limit=0, since_days=0, min_idle_minutes=0):
     """Backfill mode: process every not-yet-distilled session (SessionStart use)."""
-    claude_bin = _prelude()
-    if not claude_bin:
+    model_cli = _prelude()
+    if not model_cli:
         return
-    cands = sorted(glob.glob(os.path.join(PROJECTS_ROOT, "*", "*.jsonl")), key=os.path.getmtime)
+    now = datetime.datetime.now().timestamp()
+    cands = sorted(_session_candidates(), key=os.path.getmtime, reverse=True)
+    if since_days:
+        cutoff = now - since_days * 86400
+        cands = [p for p in cands if os.path.getmtime(p) >= cutoff]
+    if min_idle_minutes:
+        idle_cutoff = now - min_idle_minutes * 60
+        cands = [p for p in cands if os.path.getmtime(p) <= idle_cutoff]
     state = load_processed()
     n_ok = 0
     for path in cands:
+        if limit and n_ok >= limit:
+            break
         try:
-            if process_one(path, claude_bin, state) == "ok":
+            if process_one(path, model_cli, state) == "ok":
                 n_ok += 1
         except Exception as e:
             log(f"sweep item error {os.path.basename(path)}: {e}")
     log(f"sweep done: {n_ok} newly distilled")
     try:
-        maybe_consolidate(claude_bin)
+        maybe_consolidate(model_cli)
     except Exception as e:
         log(f"consolidate wrap error: {e}")
 
 
 if __name__ == "__main__":
     try:
-        if "--sweep" in sys.argv[1:]:
-            sweep()
+        parser = argparse.ArgumentParser()
+        parser.add_argument("transcript", nargs="?")
+        parser.add_argument("--sweep", action="store_true")
+        parser.add_argument("--limit", type=int, default=int(os.environ.get("MEMSYS_DAILY_LIMIT", "0")))
+        parser.add_argument("--since-days", type=int, default=int(os.environ.get("MEMSYS_SINCE_DAYS", "0")))
+        parser.add_argument("--min-idle-minutes", type=int, default=int(os.environ.get("MEMSYS_MIN_IDLE_MINUTES", "0")))
+        args = parser.parse_args()
+        if args.sweep:
+            sweep(args.limit, args.since_days, args.min_idle_minutes)
         else:
             main()
     except Exception as e:

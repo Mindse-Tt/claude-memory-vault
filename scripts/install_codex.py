@@ -2,6 +2,7 @@
 """Install the Codex adapter without overwriting unrelated configuration."""
 
 import argparse
+import json
 import os
 import re
 import shutil
@@ -42,11 +43,40 @@ def update_config(path):
     with open(path, "r", encoding="utf-8") as f:
         text = f.read()
     text = set_toml_key(text, "features", "memories", "true")
+    text = set_toml_key(text, "features", "hooks", "true")
     text = set_toml_key(text, "memories", "generate_memories", "true")
     text = set_toml_key(text, "memories", "use_memories", "true")
     text = set_toml_key(text, "memories", "disable_on_external_context", "false")
     with open(path, "w", encoding="utf-8") as f:
         f.write(text)
+
+
+def update_hooks(path, command):
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except (FileNotFoundError, json.JSONDecodeError):
+        data = {}
+    hooks = data.setdefault("hooks", {})
+    starts = hooks.setdefault("SessionStart", [])
+    managed = {
+        "matcher": "startup|resume",
+        "hooks": [{
+            "type": "command",
+            "command": command,
+            "timeout": 10,
+            "statusMessage": "Checking recent memory backlog",
+        }],
+    }
+    starts = [
+        item for item in starts
+        if "memory-system/codex-hook.sh" not in json.dumps(item, ensure_ascii=False)
+    ]
+    starts.append(managed)
+    hooks["SessionStart"] = starts
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+        f.write("\n")
 
 
 def update_agents(path):
@@ -72,14 +102,17 @@ def main():
     parser.add_argument("--agents", required=True)
     parser.add_argument("--skill-source", required=True)
     parser.add_argument("--skill-target", required=True)
+    parser.add_argument("--hooks")
+    parser.add_argument("--hook-command")
     args = parser.parse_args()
 
     update_config(os.path.abspath(args.config))
     update_agents(os.path.abspath(args.agents))
+    if args.hooks and args.hook_command:
+        update_hooks(os.path.abspath(args.hooks), args.hook_command)
     os.makedirs(os.path.dirname(os.path.abspath(args.skill_target)), exist_ok=True)
     shutil.copyfile(args.skill_source, args.skill_target)
 
 
 if __name__ == "__main__":
     main()
-
